@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>11803_Airplane_v1_l1 — CAD Viewport & 3D Shooter</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+      }
+    }
+  </script>
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #090d16; color: #e2e8f0; font-family: ui-sans-serif, system-ui, sans-serif; }
+    #canvas-wrap { position: fixed; inset: 0; }
+    .panel { background: rgba(15, 23, 42, 0.82); backdrop-filter: blur(10px); border: 1px solid rgba(148, 163, 184, 0.2); }
+    .drop-active { outline: 2px dashed #38bdf8; outline-offset: -6px; }
+  </style>
+</head>
+<body>
+  <div id="canvas-wrap"></div>
+
+  <!-- Top Bar -->
+  <header class="fixed top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+    <div class="panel pointer-events-auto rounded-xl px-3.5 py-2 flex items-center gap-3">
+      <span class="text-xs font-semibold tracking-wider uppercase text-sky-400">11803_Airplane_v1_l1</span>
+      <div class="flex rounded-lg bg-slate-900/90 p-0.5 border border-slate-700/70">
+        <button id="tab-preview" class="px-3 py-1 text-xs font-medium rounded-md bg-sky-500 text-slate-950">Preview</button>
+        <button id="tab-shooter" class="px-3 py-1 text-xs font-medium rounded-md text-slate-300 hover:text-white">Shooter</button>
+      </div>
+      <span id="status-badge" class="text-xs text-slate-300">Ready</span>
+    </div>
+
+    <div class="panel pointer-events-auto rounded-xl px-3 py-2 flex items-center gap-2 text-xs">
+      <label class="cursor-pointer px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-600/60">
+        Load .OBJ/.MTL
+        <input id="file-input" type="file" accept=".obj,.mtl" multiple class="hidden" />
+      </label>
+      <input id="url-input" type="text" placeholder="GitHub raw / Pages .obj URL" class="w-56 bg-slate-900/90 border border-slate-700 rounded-md px-2 py-1 text-slate-200 placeholder:text-slate-500" />
+      <button id="load-url-btn" class="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Fetch</button>
+      <button id="fallback-btn" class="px-2.5 py-1 rounded-md bg-amber-600/90 hover:bg-amber-500 text-slate-950 font-medium">Procedural</button>
+    </div>
+  </header>
+
+  <!-- Preview HUD -->
+  <aside id="preview-hud" class="fixed bottom-3 left-3 z-20 panel rounded-xl p-3 text-xs space-y-1.5 max-w-xs">
+    <div class="font-semibold text-sky-300">CAD Viewport Controls</div>
+    <div class="text-slate-300">Drag: Orbit · Scroll: Zoom · Right-drag: Pan</div>
+    <div class="text-slate-300">Drop <code class="text-sky-300">11803_Airplane_v1_l1.obj</code> (and optional <code class="text-sky-300">.mtl</code>) anywhere on screen.</div>
+    <div id="mesh-stats" class="text-slate-400 pt-1 border-t border-slate-700/70">Vertices: 0 · Source: Procedural</div>
+  </aside>
+
+  <!-- Shooter HUD -->
+  <div id="shooter-hud" class="fixed inset-0 z-10 pointer-events-none hidden">
+    <div class="fixed top-16 left-3 panel rounded-xl px-3.5 py-2 text-xs flex items-center gap-4">
+      <div>Score: <span id="score-val" class="font-bold text-sky-400">0</span></div>
+      <div>Wave: <span id="wave-val" class="font-bold text-amber-400">1</span></div>
+      <div>Hull: <span id="hull-val" class="font-bold text-emerald-400">100</span></div>
+    </div>
+    <div class="fixed bottom-3 left-1/2 -translate-x-1/2 panel rounded-xl px-4 py-2 text-xs text-slate-300">
+      WASD / Arrows: Fly · Space / Click: Fire · R: Restart
+    </div>
+    <div id="game-over-banner" class="hidden fixed inset-0 flex items-center justify-center bg-slate-950/70 pointer-events-auto">
+      <div class="panel rounded-2xl p-6 text-center space-y-3">
+        <div class="text-xl font-bold text-rose-400">Aircraft Down</div>
+        <div class="text-sm text-slate-300">Final Score: <span id="final-score" class="font-bold text-white">0</span></div>
+        <button id="restart-btn" class="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm">Respawn</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+    import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
+
+    const wrap = document.getElementById('canvas-wrap');
+    const statusBadge = document.getElementById('status-badge');
+    const meshStats = document.getElementById('mesh-stats');
+
+    // Renderer & Scene
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    wrap.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x090d16);
+    scene.fog = new THREE.FogExp2(0x090d16, 0.0045);
+
+    const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 1500);
+    camera.position.set(16, 9, 22);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    // Lighting & CAD Grid
+    scene.add(new THREE.HemisphereLight(0xbae6fd, 0x1e293b, 1.1));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 2.2);
+    dirLight.position.set(25, 40, 20);
+    scene.add(dirLight);
+
+    const grid = new THREE.GridHelper(120, 40, 0x334155, 0x1e293b);
+    grid.position.y = -4;
+    scene.add(grid);
+
+    // Web Audio API synth SFX
+    let audioCtx = null;
+    function playTone(freq, duration, type = 'triangle', gainVal = 0.08) {
+      try {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(gainVal, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+      } catch (_) {}
+    }
+
+    // Procedural aircraft fallback
+    function createProceduralAircraft(color = 0x38bdf8) {
+      const group = new THREE.Group();
+      const hullMat = new THREE.MeshStandardMaterial({ color, metalness: 0.45, roughness: 0.35 });
+      const darkMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.6, roughness: 0.4 });
+
+      const fuselage = new THREE.Mesh(new THREE.CapsuleGeometry(1.1, 7.5, 8, 16), hullMat);
+      fuselage.rotation.x = Math.PI / 2;
+      group.add(fuselage);
+
+      const wings = new THREE.Mesh(new THREE.BoxGeometry(13, 0.25, 2.6), hullMat);
+      wings.position.set(0, 0, 0.5);
+      group.add(wings);
+
+      const tailWing = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.2, 1.4), darkMat);
+      tailWing.position.set(0, 0.2, -3.6);
+      group.add(tailWing);
+
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.22, 2.4, 1.8), darkMat);
+      fin.position.set(0, 1.2, -3.5);
+      group.add(fin);
+
+      return group;
+    }
+
+    let aircraftTemplate = createProceduralAircraft();
+    const previewGroup = new THREE.Group();
+    previewGroup.add(aircraftTemplate.clone());
+    scene.add(previewGroup);
+
+    function normalizeAndSetTemplate(obj, sourceLabel) {
+      let vertexCount = 0;
+      obj.traverse((child) => {
+        if (child.isMesh) {
+          child.geometry.computeVertexNormals();
+          vertexCount += child.geometry.attributes.position?.count || 0;
+          if (!child.material) {
+            child.material = new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.4, roughness: 0.35 });
+          }
+        }
+      });
+
+      if (vertexCount < 12) {
+        obj = createProceduralAircraft();
+        sourceLabel += ' (fallback)';
+        vertexCount = 120;
+      }
+
+      const box = new THREE.Box3().setFromObject(obj);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+
+      const maxDim = Math.max(size.x, size.y, size.z) || 1;
+      const scale = 10 / maxDim;
+      obj.scale.setScalar(scale);
+      obj.position.sub(center.multiplyScalar(scale));
+
+      aircraftTemplate = obj;
+      previewGroup.clear();
+      previewGroup.add(aircraftTemplate.clone());
+
+      meshStats.textContent = `Vertices: ${vertexCount.toLocaleString()} · Source: ${sourceLabel}`;
+      statusBadge.textContent = `Loaded: ${sourceLabel}`;
+    }
+
+    // Parse local OBJ + optional MTL
+    let pendingMtlText = null;
+    async function handleFiles(fileList) {
+      const files = Array.from(fileList);
+      const mtlFile = files.find((f) => f.name.toLowerCase().endsWith('.mtl'));
+      const objFile = files.find((f) => f.name.toLowerCase().endsWith('.obj'));
+
+      if (mtlFile) pendingMtlText = await mtlFile.text();
+      if (!objFile) {
+        if (mtlFile) statusBadge.textContent = 'MTL cached — drop matching .obj';
+        return;
+      }
+
+      const objText = await objFile.text();
+      const loader = new OBJLoader();
+      if (pendingMtlText) {
+        const mtlLoader = new MTLLoader();
+        const materials = mtlLoader.parse(pendingMtlText, '');
+        materials.preload();
+        loader.setMaterials(materials);
+      }
+      const parsed = loader.parse(objText);
+      normalizeAndSetTemplate(parsed, objFile.name);
+    }
+
+    // Fetch from GitHub raw / Pages URL with CORS fallback note
+    async function loadFromUrl(rawUrl) {
+      const url = rawUrl.trim();
+      if (!url) return;
+      const normalizedUrl = url
+        .replace('https://github.com/', 'https://raw.githubusercontent.com/')
+        .replace('/blob/', '/');
+
+      statusBadge.textContent = 'Fetching...';
+      try {
+        const res = await fetch(normalizedUrl, { mode: 'cors' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const text = await res.text();
+        if (text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
+          throw new Error('Received HTML instead of OBJ');
+        }
+        const loader = new OBJLoader();
+        const obj = loader.parse(text);
+        normalizeAndSetTemplate(obj, normalizedUrl.split('/').pop() || 'URL OBJ');
+      } catch (err) {
+        statusBadge.textContent = `Fetch failed (${err.message}) — procedural fallback`;
+        normalizeAndSetTemplate(createProceduralAircraft(), 'Procedural Fallback');
+      }
+    }
+
+    // Drag & Drop + File Input + URL UI
+    document.getElementById('file-input').addEventListener('change', (e) => handleFiles(e.target.files));
+    document.getElementById('load-url-btn').addEventListener('click', () => loadFromUrl(document.getElementById('url-input').value));
+    document.getElementById('fallback-btn').addEventListener('click', () => normalizeAndSetTemplate(createProceduralAircraft(), 'Procedural'));
+
+    window.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('drop-active'); });
+    window.addEventListener('dragleave', () => document.body.classList.remove('drop-active'));
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+      document.body.classList.remove('drop-active');
+      if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
+    });
+
+    // Mode switching (Preview vs Shooter)
+    let mode = 'preview';
+    const tabPreview = document.getElementById('tab-preview');
+    const tabShooter = document.getElementById('tab-shooter');
+    const previewHud = document.getElementById('preview-hud');
+    const shooterHud = document.getElementById('shooter-hud');
+
+    // Shooter state
+    const shooterGroup = new THREE.Group();
+    scene.add(shooterGroup);
+    let playerMesh, bullets = [], enemies = [], score = 0, wave = 1, hull = 100, gameOver = false, spawnTimer = 0;
+
+    function resetShooter() {
+      shooterGroup.clear();
+      bullets = [];
+      enemies = [];
+      score = 0;
+      wave = 1;
+      hull = 100;
+      gameOver = false;
+      spawnTimer = 0;
+
+      playerMesh = aircraftTemplate.clone();
+      playerMesh.scale.multiplyScalar(0.32);
+      playerMesh.position.set(0, 0, 12);
+      shooterGroup.add(playerMesh);
+
+      document.getElementById('score-val').textContent = '0';
+      document.getElementById('wave-val').textContent = '1';
+      document.getElementById('hull-val').textContent = '100';
+      document.getElementById('game-over-banner').classList.add('hidden');
+    }
+
+    function setMode(nextMode) {
+      mode = nextMode;
+      const isShooter = mode === 'shooter';
+      tabPreview.className = `px-3 py-1 text-xs font-medium rounded-md ${!isShooter ? 'bg-sky-500 text-slate-950' : 'text-slate-300 hover:text-white'}`;
+      tabShooter.className = `px-3 py-1 text-xs font-medium rounded-md ${isShooter ? 'bg-sky-500 text-slate-950' : 'text-slate-300 hover:text-white'}`;
+      previewGroup.visible = !isShooter;
+      shooterGroup.visible = isShooter;
+      previewHud.classList.toggle('hidden', isShooter);
+      shooterHud.classList.toggle('hidden', !isShooter);
+      controls.enabled = !isShooter;
+
+      if (isShooter) {
+        resetShooter();
+        camera.position.set(0, 8, 26);
+        camera.lookAt(0, 0, -10);
+      } else {
+        camera.position.set(16, 9, 22);
+        controls.target.set(0, 0, 0);
+      }
+    }
+
+    tabPreview.addEventListener('click', () => setMode('preview'));
+    tabShooter.addEventListener('click', () => setMode('shooter'));
+    document.getElementById('restart-btn').addEventListener('click', resetShooter);
+
+    // Input handling
+    const keys = {};
+    window.addEventListener('keydown', (e) => {
+      keys[e.code] = true;
+      if (mode === 'shooter' && e.code === 'Space') { e.preventDefault(); fireBullet(); }
+      if (mode === 'shooter' && e.code === 'KeyR') resetShooter();
+    });
+    window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+    renderer.domElement.addEventListener('pointerdown', () => { if (mode === 'shooter' && !gameOver) fireBullet(); });
+
+    function fireBullet() {
+      if (gameOver || !playerMesh) return;
+      const b = new THREE.Mesh(
+        new THREE.SphereGeometry(0.28, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+      );
+      b.position.copy(playerMesh.position);
+      b.position.z -= 2.2;
+      shooterGroup.add(b);
+      bullets.push(b);
+      playTone(760, 0.08, 'sawtooth', 0.05);
+    }
+
+    function spawnEnemy() {
+      const e = createProceduralAircraft(0xf43f5e);
+      e.scale.setScalar(0.28);
+      e.rotation.y = Math.PI;
+      e.position.set((Math.random() - 0.5) * 28, (Math.random() - 0.5) * 8, -55);
+      shooterGroup.add(e);
+      enemies.push(e);
+    }
+
+    // Main loop
+    const clock = new THREE.Clock();
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+
+      if (mode === 'preview') {
+        previewGroup.rotation.y += dt * 0.25;
+        controls.update();
+      } else if (!gameOver && playerMesh) {
+        const speed = 18 * dt;
+        if (keys['KeyA'] || keys['ArrowLeft']) playerMesh.position.x -= speed;
+        if (keys['KeyD'] || keys['ArrowRight']) playerMesh.position.x += speed;
+        if (keys['KeyW'] || keys['ArrowUp']) playerMesh.position.y += speed * 0.7;
+        if (keys['KeyS'] || keys['ArrowDown']) playerMesh.position.y -= speed * 0.7;
+        playerMesh.position.x = THREE.MathUtils.clamp(playerMesh.position.x, -16, 16);
+        playerMesh.position.y = THREE.MathUtils.clamp(playerMesh.position.y, -3, 10);
+
+        spawnTimer -= dt;
+        if (spawnTimer <= 0) {
+          spawnEnemy();
+          spawnTimer = Math.max(0.45, 1.4 - wave * 0.1);
+        }
+
+        for (let i = bullets.length - 1; i >= 0; i--) {
+          bullets[i].position.z -= 55 * dt;
+          if (bullets[i].position.z < -70) {
+            shooterGroup.remove(bullets[i]);
+            bullets.splice(i, 1);
+          }
+        }
+
+        for (let i = enemies.length - 1; i >= 0; i--) {
+          const e = enemies[i];
+          e.position.z += (14 + wave * 1.5) * dt;
+
+          let hit = false;
+          for (let j = bullets.length - 1; j >= 0; j--) {
+            if (bullets[j].position.distanceTo(e.position) < 2.6) {
+              shooterGroup.remove(bullets[j]);
+              bullets.splice(j, 1);
+              shooterGroup.remove(e);
+              enemies.splice(i, 1);
+              score += 100;
+              wave = 1 + Math.floor(score / 1000);
+              document.getElementById('score-val').textContent = String(score);
+              document.getElementById('wave-val').textContent = String(wave);
+              playTone(180, 0.16, 'square', 0.08);
+              hit = true;
+              break;
+            }
+          }
+          if (hit) continue;
+
+          if (e.position.distanceTo(playerMesh.position) < 2.4 || e.position.z > 18) {
+            shooterGroup.remove(e);
+            enemies.splice(i, 1);
+            hull -= 20;
+            document.getElementById('hull-val').textContent = String(Math.max(0, hull));
+            playTone(110, 0.25, 'sawtooth', 0.1);
+            if (hull <= 0) {
+              gameOver = true;
+              document.getElementById('final-score').textContent = String(score);
+              document.getElementById('game-over-banner').classList.remove('hidden');
+            }
+          }
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    animate();
+  </script>
+</body>
+</html>
